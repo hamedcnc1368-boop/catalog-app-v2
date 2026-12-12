@@ -6,7 +6,7 @@
  * next online open without manual cache-version bumps; offline, the last
  * cached shell is served. Icons are cache-first (they rarely change).
  * Bump CACHE_VERSION when the shell file list itself changes. */
-var CACHE_VERSION = 'catalog-app-v1-shell-11';
+var CACHE_VERSION = 'catalog-app-v1-shell-12';
 var SHELL = [
   './',
   './index.html',
@@ -16,7 +16,34 @@ var SHELL = [
   './app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/icon-512.png',
+  './samples/p01.jpg',
+  './samples/p02.jpg',
+  './samples/p03.jpg',
+  './samples/p04.jpg',
+  './samples/p05.jpg',
+  './samples/p06.jpg',
+  './samples/p07.jpg',
+  './samples/p08.jpg',
+  './samples/p09.jpg',
+  './samples/p10.jpg',
+  './samples/p11.jpg',
+  './samples/p12.jpg',
+  './samples/p13.jpg',
+  './samples/p14.jpg',
+  './samples/p15.jpg',
+  './samples/p16.jpg',
+  './samples/p17.jpg',
+  './samples/p18.jpg',
+  './samples/p19.jpg',
+  './samples/p20.jpg',
+  './samples/cat-1.jpg',
+  './samples/cat-2.jpg',
+  './samples/cat-3.jpg',
+  './samples/cat-4.jpg',
+  './samples/cat-5.jpg',
+  './samples/cat-6.jpg',
+  './samples/cat-7.jpg'
 ];
 
 self.addEventListener('install', function (event) {

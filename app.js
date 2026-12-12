@@ -451,9 +451,39 @@
     var custom = state.brandImages && state.brandImages[b];
     return custom || brandArt(b);
   }
+  // Bundled photos (samples/cat-N.jpg, cached by the service worker) for the
+  // sample categories. Exact names first, then the same keyword families as
+  // categoryArt; anything else keeps the built-in illustration.
+  var CATEGORY_PHOTOS = {
+    'خوراکی': 'samples/cat-1.jpg', 'نوشیدنی': 'samples/cat-2.jpg',
+    'کنسرو و آماده': 'samples/cat-3.jpg', 'کیک و بیسکویت': 'samples/cat-4.jpg',
+    'لبنیات': 'samples/cat-5.jpg', 'بهداشتی': 'samples/cat-6.jpg',
+    'شوینده': 'samples/cat-7.jpg'
+  };
+  var CATEGORY_PHOTO_RULES = [
+    [/کیک|بیسکویت|شیرینی/, 'samples/cat-4.jpg'],
+    [/نوشیدنی|آبمیوه|نوشابه/, 'samples/cat-2.jpg'],
+    [/لبنی|شیر|ماست|پنیر/, 'samples/cat-5.jpg'],
+    [/کنسرو|آماده|تن/, 'samples/cat-3.jpg'],
+    [/شوینده|پاک/, 'samples/cat-7.jpg'],
+    [/بهداشتی/, 'samples/cat-6.jpg'],
+    [/خوراکی|خواربار|برنج|حبوبات|ماکارونی/, 'samples/cat-1.jpg']
+  ];
+  function categoryPhoto(c) {
+    var name = String(c || '').trim();
+    if (!name || name === 'همه') return '';
+    if (CATEGORY_PHOTOS[name]) return CATEGORY_PHOTOS[name];
+    // Keyword families that categoryArt draws before these (oil, meat, tea,
+    // snacks) keep their own illustration.
+    if (/روغن|گوشت|مرغ|پروتئین/.test(name) && !/خوراکی|خواربار/.test(name)) return '';
+    for (var i = 0; i < CATEGORY_PHOTO_RULES.length; i++) {
+      if (CATEGORY_PHOTO_RULES[i][0].test(name)) return CATEGORY_PHOTO_RULES[i][1];
+    }
+    return '';
+  }
   function categoryImageSrc(c) {
     var custom = state.categoryImages && state.categoryImages[c];
-    return custom || categoryArt(c);
+    return custom || categoryPhoto(c) || categoryArt(c);
   }
   function categoryCirclesHtml(current) {
     var cats = D.categories(state);
@@ -3971,6 +4001,124 @@
       }
     });
   }
+  // Real product photo shipped with the app (samples/p01.jpg … p20.jpg, in
+  // D.SAMPLE_PRODUCTS order). NEVER rejects: resolves null when the file is
+  // missing, offline and uncached, or not an image, so callers fall back.
+  function bundledSampleBlob(i) {
+    var nn = (i + 1 < 10 ? '0' : '') + (i + 1);
+    try {
+      if (typeof fetch !== 'function') return Promise.resolve(null);
+      return fetch('samples/p' + nn + '.jpg').then(function (resp) {
+        if (!resp || !resp.ok) return null;
+        return resp.blob().then(function (b) {
+          if (!b || !b.size) return null;
+          if (b.type && !/^image\//.test(b.type)) return null;
+          return b.type ? b : new Blob([b], { type: 'image/jpeg' });
+        });
+      }).catch(function (e) {
+        if (window.console) console.warn('bundled sample photo unavailable', nn, e);
+        return null;
+      });
+    } catch (e) { return Promise.resolve(null); }
+  }
+  // Index of a sample product in D.SAMPLE_PRODUCTS (by its SAMPLE-n sku, else
+  // by its seeded name), or -1.
+  function sampleIndexOf(p) {
+    var m = /^SAMPLE-(\d+)$/.exec(String(p.sku || '').trim());
+    if (m) {
+      var k = Number(m[1]) - 1;
+      if (k >= 0 && k < D.SAMPLE_PRODUCTS.length) return k;
+    }
+    for (var i = 0; i < D.SAMPLE_PRODUCTS.length; i++) {
+      if (p.name === D.SAMPLE_PRODUCTS[i].name + ' (نمونه)') return i;
+    }
+    return -1;
+  }
+  // Swap the generated placeholder tiles of existing sample products for the
+  // bundled photos. Only products flagged isSample are touched; photos the
+  // user added to a sample product themselves (records saved with a
+  // productId by the product form) are kept after the bundled photo.
+  function refreshSamplePhotosFlow() {
+    if (hideCost()) { toast('در حالت فروشنده در دسترس نیست'); return; }
+    var targets = state.products.filter(function (p) {
+      return D.alive(p) && p.isSample && sampleIndexOf(p) >= 0;
+    });
+    if (!targets.length) { toast('کالای نمونه‌ای وجود ندارد'); return; }
+    setBusy(true);
+    var plan = []; // {productId, newId, removeIds, keepIds}
+    var chain = Promise.resolve();
+    targets.forEach(function (p) {
+      chain = chain.then(function () {
+        return bundledSampleBlob(sampleIndexOf(p)).then(function (blob) {
+          if (!blob) return null;
+          var rec = {
+            id: D.uuid(), productId: p.id, sampleBundled: true,
+            blob: blob, thumbBlob: blob, createdAt: new Date().toISOString()
+          };
+          var removeIds = [], keepIds = [];
+          (p.imageIds || []).forEach(function (id) {
+            var im = images[id];
+            var r = im && im.record;
+            // Placeholder = seeded tile (no productId), an earlier bundled
+            // photo, or a dangling id whose image no longer exists.
+            if (!r || r.productId == null || r.sampleBundled) removeIds.push(id);
+            else keepIds.push(id);
+          });
+          return window.AppDB.putImage(rec).then(function () {
+            registerImage(rec);
+            plan.push({ productId: p.id, newId: rec.id, removeIds: removeIds, keepIds: keepIds });
+          });
+        }).catch(function (e) {
+          if (window.console) console.warn('sample photo refresh skipped for', p.name, e);
+          return null;
+        });
+      });
+    });
+    chain.then(function () {
+      setBusy(false);
+      if (!plan.length) { toast('عکس‌های نمونه در دسترس نیست؛ یک بار با اینترنت باز کنید'); return null; }
+      var done = 0;
+      return mutate(function (opId) {
+        plan.forEach(function (it) {
+          try {
+            var ids = [it.newId].concat(it.keepIds);
+            D.updateProduct(state, it.productId, { imageIds: ids, mainImageId: it.newId }, opId);
+            done++;
+          } catch (e) {
+            it.failed = true;
+            if (window.console) console.warn('sample photo update failed', it.productId, e);
+          }
+        });
+        return { updated: done };
+      }, null, { operationId: D.uuid() }).then(function (r) {
+        if (!r) {
+          // Not saved: drop the new records, keep the old photos.
+          plan.forEach(function (it) {
+            delete images[it.newId];
+            window.AppDB.deleteImage(it.newId).catch(function () {});
+          });
+          return null;
+        }
+        plan.forEach(function (it) {
+          var dropIds = it.failed ? [it.newId] : it.removeIds;
+          dropIds.forEach(function (id) {
+            if (images[id]) {
+              try { URL.revokeObjectURL(images[id].url); URL.revokeObjectURL(images[id].thumbUrl); } catch (e) { /* ignore */ }
+              delete images[id];
+            }
+            window.AppDB.deleteImage(id).catch(function () {});
+          });
+        });
+        toast('عکس ' + faNum(done) + ' کالای نمونه به‌روزرسانی شد ✅');
+        render();
+        return r;
+      });
+    }).catch(function (e) {
+      setBusy(false);
+      if (window.console) console.error('refreshSamplePhotosFlow failed', e);
+      toast('به‌روزرسانی عکس‌ها ناموفق بود' + (e && e.message ? ': ' + e.message : ''));
+    });
+  }
   function addSamplesFlow() {
     if (hideCost()) { toast('در حالت فروشنده در دسترس نیست'); return; }
     if (D.hasSamples(state)) { toast('کالاهای نمونه قبلاً اضافه شده‌اند'); return; }
@@ -3984,12 +4132,17 @@
       // for that product without a photo. Seeding itself must not fail
       // because of placeholder images.
       chain = chain.then(function () {
-        return sampleTileBlob(sp.name, colors[i % colors.length]).then(function (blob) {
+        var bundled = false;
+        return bundledSampleBlob(i).then(function (photo) {
+          if (photo) { bundled = true; return photo; }
+          return sampleTileBlob(sp.name, colors[i % colors.length]);
+        }).then(function (blob) {
           if (!blob) return null;
           var rec = {
             id: D.uuid(), productId: null,
             blob: blob, thumbBlob: blob, createdAt: new Date().toISOString()
           };
+          if (bundled) rec.sampleBundled = true;
           return window.AppDB.putImage(rec).then(function () {
             registerImage(rec);
             imageIdsByIndex[i] = [rec.id];
@@ -4247,6 +4400,7 @@
       '<div class="card"><h3 class="sub-title" style="margin-top:0">کالاهای نمونه</h3>' +
       '<p class="muted">۲۰ کالای نمونه با برندها و دسته‌بندی‌های مختلف (۱۰ تای آن‌ها تخفیف‌دار) و موجودی در «انبار خودم» و «انبار شریک» برای آزمایش.</p>' +
       '<div class="btn-row"><button class="btn" id="set-samples-add">افزودن ۲۰ کالای نمونه</button>' +
+      '<button class="btn" id="set-samples-photos">به‌روزرسانی عکس کالاهای نمونه</button>' +
       '<button class="btn danger" id="set-samples-del">حذف کالاهای نمونه</button></div></div>') +
       '<div class="card"><h3 class="sub-title" style="margin-top:0">درباره برنامه</h3>' +
       '<p class="muted">کاتالوگ تصویری، انبار و فروش — نسخه ۱٫۳ (آفلاین).<br>' +
@@ -4259,6 +4413,8 @@
     if (sAdd) sAdd.onclick = addSamplesFlow;
     var sDel = document.getElementById('set-samples-del');
     if (sDel) sDel.onclick = deleteSamplesFlow;
+    var sPhotos = document.getElementById('set-samples-photos');
+    if (sPhotos) sPhotos.onclick = refreshSamplePhotosFlow;
     document.getElementById('set-save').onclick = function () {
       var businessName = document.getElementById('set-business').value.trim();
       var currencyLabel = document.getElementById('set-currency').value.trim() || 'تومان';
